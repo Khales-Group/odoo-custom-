@@ -10,6 +10,10 @@ export const FILTERS = [
     { key: "unread", label: "غير مقروء" },
     { key: "needs_reply", label: "تحتاج رد" },
 ];
+export const FOLDERS = [
+    { key: "inbox", label: "الوارد", icon: "fa-inbox" },
+    { key: "sent", label: "المرسل", icon: "fa-paper-plane-o" },
+];
 const TASK_STATES = {
     "01_in_progress": "قيد العمل",
     "02_changes_requested": "مطلوب تعديل",
@@ -30,6 +34,7 @@ export class MailStore {
         this.data = null;
         this.failed = false;
         this.boxId = null; // null = all the mailboxes
+        this.folder = "inbox"; // or "sent"
         this.filter = "all";
         this.limit = PAGE;
         this.search = "";
@@ -49,7 +54,8 @@ export class MailStore {
         try {
             const data = await this.services.orm.call("kh.mail.message", "get_mail_dashboard", [], {
                 box_id: this.boxId || false,
-                filter: this.filter,
+                folder: this.folder,
+                filter: this.folder === "sent" ? "all" : this.filter,
                 search: this.search.length >= 2 ? this.search : "",
                 limit: this.limit,
             });
@@ -75,24 +81,37 @@ export class MailStore {
         if (!this.data) {
             return { title: "الإيميلات" };
         }
-        const count = this.data.filter_counts[this.filter];
+        const sent = this.folder === "sent";
+        const count = this.data.filter_counts[sent ? "all" : this.filter];
+        const where = (this.box ? this.box.email : "كل الصناديق") + (sent ? " · المرسل" : "");
         if (this.search.length >= 2) {
-            return { title: "نتائج البحث", count, sub: `عن «${this.search}» في ${this.box ? this.box.email : "كل الصناديق"}` };
+            return { title: "نتائج البحث", count, sub: `عن «${this.search}» في ${where}` };
         }
-        const box = this.box;
-        return { title: box ? box.email : "كل الصناديق", count, sub: this.importNote(box) };
+        return { title: where, count, sub: this.importNote(this.box) };
     }
 
     /** "يُستورد الأرشيف: 12,300 من 48,451" while a box's history comes in. */
     importNote(box) {
         const boxes = box ? [box] : this.data.boxes;
-        const pending = boxes.filter((b) => !b.history_done && b.server_count);
+        const sent = this.folder === "sent";
+        const pending = sent
+            ? boxes.filter((b) => !b.sent_history_done && b.sent_server_count)
+            : boxes.filter((b) => !b.history_done && b.server_count);
         if (!pending.length) {
             return "";
         }
-        const done = pending.reduce((n, b) => n + b.counts.total, 0);
-        const all = pending.reduce((n, b) => n + b.server_count, 0);
+        const done = pending.reduce((n, b) => n + (sent ? b.counts.sent : b.counts.total), 0);
+        const all = pending.reduce((n, b) => n + (sent ? b.sent_server_count : b.server_count), 0);
         return `يُستورد الأرشيف: ${done.toLocaleString("en")} من ${all.toLocaleString("en")}`;
+    }
+
+    /** Messages in the inbox / the sent folder, for the folder switch. */
+    folderCount(folder) {
+        if (!this.data) {
+            return 0;
+        }
+        const boxes = this.box ? [this.box] : this.data.boxes;
+        return boxes.reduce((n, b) => n + (folder === "sent" ? b.counts.sent : b.counts.total), 0);
     }
 
     get headerNote() {
@@ -123,6 +142,17 @@ export class MailStore {
 
     openBox(boxId) {
         this.boxId = boxId || null;
+        this.limit = PAGE;
+        this.closeDetail();
+        return this.load();
+    }
+
+    setFolder(folder) {
+        if (folder === this.folder) {
+            return;
+        }
+        this.folder = folder;
+        this.filter = "all";
         this.limit = PAGE;
         this.closeDetail();
         return this.load();

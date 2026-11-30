@@ -100,9 +100,9 @@ class TestKhMailInbox(TransactionCase):
         self.addCleanup(patcher.stop)
         self.mailboxes = mailboxes
 
-    def messages(self, **domain):
+    def messages(self, folder="inbox", **domain):
         return self.env["kh.mail.message"].with_context(active_test=False).search(
-            [("box_id", "=", self.box.id)] + [(k, "=", v) for k, v in domain.items()]
+            [("box_id", "=", self.box.id), ("folder", "=", folder)] + [(k, "=", v) for k, v in domain.items()]
         )
 
     def by_uid(self, uid):
@@ -158,6 +158,33 @@ class TestKhMailInbox(TransactionCase):
         self.assertFalse(self.by_uid(3).replied)
         self.assertEqual(self.box.sent_max_uid, 1)
 
+    def test_sent_folder_is_shown(self):
+        self.mailbox.add(1, subject="Question")
+        self.mailbox.add(7, folder="INBOX.Sent", subject="Re: Question", from_email="info@test.example",
+                         to="Ahmed <ahmed@example.com>", seen=True, refs=["m1@example.com"],
+                         attachments=[{"path": "2", "name": "quote.pdf", "mimetype": "application/pdf", "size": 10, "encoding": "base64"}])
+        with patch.object(kh_mail_box, "NEW_BATCH", 1), patch.object(kh_mail_box, "HISTORY_BATCH", 1):
+            self.box._kh_fetch()
+        sent = self.messages(folder="sent")
+        self.assertEqual(sent.mapped("subject"), ["Re: Question"])
+        self.assertEqual(len(self.messages()), 1, "the inbox holds only received mail")
+        self.assertTrue(self.by_uid(1).replied)
+        self.assertTrue(self.box.sent_history_done)
+        self.assertEqual(self.box.sent_server_count, 1)
+
+        data = self.dashboard(folder="sent", filter="needs_reply")
+        self.assertEqual((data["folder"], data["filter"]), ("sent", "all"), "no reply filters on sent mail")
+        self.assertEqual([m["subject"] for m in data["messages"]], ["Re: Question"])
+        self.assertEqual(data["messages"][0]["to_short"], "Ahmed <ahmed@example.com>")
+        self.assertFalse(data["messages"][0]["needs_reply"])
+        self.assertEqual(data["boxes"][0]["counts"]["sent"], 1)
+        self.assertEqual([m["subject"] for m in self.dashboard()["messages"]], ["Question"])
+        self.assertEqual(sent._kh_attachment(0)[0], b"%PDF-1.4 test", "attachments come from the sent folder")
+
+        self.mailbox.add(8, folder="INBOX.Sent", subject="Another")
+        self.box._kh_fetch()
+        self.assertEqual(len(self.messages(folder="sent")), 2, "new sent mail comes in, nothing twice")
+
     def test_renumbered_folder_is_read_again(self):
         self.mailbox.add(1)
         self.box._kh_fetch()
@@ -212,7 +239,7 @@ class TestKhMailInbox(TransactionCase):
         self.box._kh_fetch()
         data = self.dashboard()
         box = data["boxes"][0]
-        self.assertEqual(box["counts"], {"total": 4, "unread": 3, "needs_reply": 2})
+        self.assertEqual(box["counts"], {"total": 4, "unread": 3, "needs_reply": 2, "sent": 0})
         self.assertEqual([m["subject"] for m in data["messages"]], ["Subject 3", "Subject 2", "Subject 1", "Old invoice"], "newest first")
         self.assertEqual(data["filter_counts"], {"all": 4, "unread": 3, "needs_reply": 2})
         needs = self.dashboard(filter="needs_reply")["messages"]

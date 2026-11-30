@@ -45,7 +45,18 @@
         <div t-attf-class="o_kh_wa_split {{store.selectedId ? 'o_kh_wa_has_detail' : ''}}">
             <section class="o_kh_wa_listpane" aria-label="الإيميلات">
                 <div class="o_kh_wa_listhead">
-                    <div class="o_kh_wa_segments" role="tablist">
+                    <div class="o_kh_wa_segments o_kh_mail_folders" role="tablist" aria-label="المجلد">
+                        <t t-foreach="folders" t-as="f" t-key="f.key">
+                            <button role="tab" t-attf-class="o_kh_wa_segment {{store.folder === f.key ? 'o_kh_wa_active' : ''}}"
+                                    t-att-aria-selected="store.folder === f.key ? 'true' : 'false'"
+                                    t-on-click="() => this.store.setFolder(f.key)">
+                                <i t-attf-class="fa {{f.icon}}" aria-hidden="true"/>
+                                <t t-esc="f.label"/>
+                                <span class="o_kh_wa_segment_count" t-esc="store.folderCount(f.key)"/>
+                            </button>
+                        </t>
+                    </div>
+                    <div t-if="store.folder === 'inbox'" class="o_kh_wa_segments" role="tablist">
                         <t t-foreach="filters" t-as="f" t-key="f.key">
                             <button role="tab" t-attf-class="o_kh_wa_segment {{store.filter === f.key ? 'o_kh_wa_active' : ''}}"
                                     t-att-aria-selected="store.filter === f.key ? 'true' : 'false'"
@@ -59,11 +70,12 @@
                 <div class="o_kh_wa_list" role="listbox" aria-label="الإيميلات">
                     <div t-if="!store.rows.length" class="o_kh_wa_empty">
                         <t t-if="store.filter === 'needs_reply'">لا إيميلات تحتاج رداً</t>
+                        <t t-elif="store.folder === 'sent'">لا إيميلات مرسلة</t>
                         <t t-elif="store.filter === 'unread'">لا إيميلات غير مقروءة</t>
                         <t t-else="">لا إيميلات</t>
                     </div>
                     <t t-foreach="store.rows" t-as="row" t-key="row.id">
-                        <div t-attf-class="o_kh_wa_row o_kh_mail_row {{store.selectedId === row.id ? 'o_kh_wa_selected' : ''}} {{row.seen ? '' : 'o_kh_mail_unread'}} {{row.bulk ? 'o_kh_mail_bulk' : ''}}"
+                        <div t-attf-class="o_kh_wa_row o_kh_mail_row {{store.selectedId === row.id ? 'o_kh_wa_selected' : ''}} {{row.seen or row.folder === 'sent' ? '' : 'o_kh_mail_unread'}} {{row.bulk and row.folder !== 'sent' ? 'o_kh_mail_bulk' : ''}}"
                              role="option" tabindex="0" t-att-aria-selected="store.selectedId === row.id ? 'true' : 'false'"
                              t-on-click="() => this.store.select(row)" t-on-keydown="(ev) => this.onRowKeydown(row, ev)">
                             <span class="o_kh_wa_row_swatch" t-attf-style="background: {{store.boxColor(row.box_color)}}"/>
@@ -111,11 +123,12 @@
                         <span class="o_kh_fd_swatch" t-attf-style="background: {{store.boxColor(message.box_color)}}"/>
                         <t t-esc="message.box_name"/>
                     </span>
-                    <span t-if="!message.seen" class="o_kh_wa_chip o_kh_wa_chip_strong">غير مقروء في الصندوق</span>
+                    <span t-if="message.folder === 'sent'" class="o_kh_wa_chip">مرسل</span>
+                    <span t-elif="!message.seen" class="o_kh_wa_chip o_kh_wa_chip_strong">غير مقروء في الصندوق</span>
                     <span t-if="message.answered" class="o_kh_wa_chip o_kh_wa_chip_green">رُدّ عليه</span>
                     <span t-elif="message.needs_reply" class="o_kh_wa_chip">تحتاج رد</span>
                     <span t-if="message.followed" class="o_kh_wa_chip o_kh_wa_chip_green">تمت المتابعة</span>
-                    <span t-if="message.bulk" class="o_kh_wa_chip">نشرة / تلقائي</span>
+                    <span t-if="message.bulk and message.folder !== 'sent'" class="o_kh_wa_chip">نشرة / تلقائي</span>
                 </div>
                 <h2 class="o_kh_wa_detail_title" t-esc="message.subject or '(بلا عنوان)'"/>
                 <div class="o_kh_wa_detail_sub">
@@ -126,10 +139,12 @@
 
             <div class="o_kh_wa_actionbar">
                 <div class="o_kh_wa_actions">
-                    <button t-if="!message.followed" class="o_kh_wa_btn o_kh_wa_btn_primary" t-att-disabled="store.busy"
-                            t-on-click="() => this.store.setFollowed(true)">تمت المتابعة</button>
-                    <button t-else="" class="o_kh_wa_btn" t-att-disabled="store.busy"
-                            t-on-click="() => this.store.setFollowed(false)">إعادة للمتابعة</button>
+                    <t t-if="message.folder !== 'sent'">
+                        <button t-if="!message.followed" class="o_kh_wa_btn o_kh_wa_btn_primary" t-att-disabled="store.busy"
+                                t-on-click="() => this.store.setFollowed(true)">تمت المتابعة</button>
+                        <button t-else="" class="o_kh_wa_btn" t-att-disabled="store.busy"
+                                t-on-click="() => this.store.setFollowed(false)">إعادة للمتابعة</button>
+                    </t>
                     <button t-if="!message.task or message.task.closed"
                             t-attf-class="o_kh_wa_btn {{store.panel === 'task' ? 'o_kh_wa_pressed' : ''}}"
                             t-att-disabled="store.busy" t-on-click="() => this.store.togglePanel('task')">حوّلها لمهمة</button>

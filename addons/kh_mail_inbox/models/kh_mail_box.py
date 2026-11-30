@@ -12,11 +12,17 @@ _logger = logging.getLogger(__name__)
 NEW_BATCH = 200  # new messages read per box and run (the oldest new ones first)
 HISTORY_BATCH = 300  # older messages read per box and run, until the whole folder is in
 FLAGS_WINDOW = 500  # the newest messages whose read/answered flags are refreshed each run
-SENT_BATCH = 1000  # sent messages scanned per run for the messages they answer
 BODY_LIMIT = 20000  # characters of text kept per message
 SNIPPET_LENGTH = 300
 DUE_MINUTES = 4  # a box read this long ago is read again (the cron runs every 5 minutes)
 ERROR_RETRY_MINUTES = 15  # a box whose last try failed waits this long
+# The fields where each folder's reading stands.
+FOLDER_FIELDS = {
+    "inbox": {"validity": "uidvalidity", "max": "max_uid", "min": "min_uid",
+              "done": "history_done", "count": "server_count"},
+    "sent": {"validity": "sent_uidvalidity", "max": "sent_max_uid", "min": "sent_min_uid",
+             "done": "sent_history_done", "count": "sent_server_count"},
+}
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -40,7 +46,8 @@ class KhMailBox(models.Model):
     folder = fields.Char(required=True, default="INBOX")
     sent_folder = fields.Char(
         default="INBOX.Sent",
-        help="Read to know which messages were answered (empty: only the mail programs' 'answered' flag).",
+        help="Shown on the dashboard under «المرسل», and read to know which messages were answered "
+             "(empty: no sent mail, only the mail programs' 'answered' flag).",
     )
     history_since = fields.Date(help="Older messages are not imported. Empty: the whole folder.")
     # Where the reading stands (set by the fetch).
@@ -50,6 +57,9 @@ class KhMailBox(models.Model):
     history_done = fields.Boolean(readonly=True, copy=False)
     sent_uidvalidity = fields.Char(readonly=True, copy=False)
     sent_max_uid = fields.Integer(readonly=True, copy=False)
+    sent_min_uid = fields.Integer(readonly=True, copy=False)
+    sent_history_done = fields.Boolean(readonly=True, copy=False)
+    sent_server_count = fields.Integer(string="Messages in the Sent Folder", readonly=True, copy=False)
     server_count = fields.Integer(string="Messages in the Folder", readonly=True, copy=False)
     last_fetch_at = fields.Datetime(readonly=True, copy=False, help="Last read that worked.")
     last_try_at = fields.Datetime(readonly=True, copy=False)
@@ -87,7 +97,9 @@ class KhMailBox(models.Model):
                 return True
             if box.last_error:
                 return box.last_try_at <= now - timedelta(minutes=ERROR_RETRY_MINUTES)
-            return not box.history_done or box.last_try_at <= now - timedelta(minutes=DUE_MINUTES)
+            if not box.history_done or (box.sent_folder and box.sent_uidvalidity and not box.sent_history_done):
+                return True
+            return box.last_try_at <= now - timedelta(minutes=DUE_MINUTES)
 
         boxes = self.search([]).filtered(due)
         return boxes.sorted(lambda box: (bool(box.last_try_at), box.last_try_at or now))
@@ -120,24 +132,31 @@ class KhMailBox(models.Model):
                 _logger.warning("kh_mail_inbox: fetching %s failed: %s", box.email, error)
                 sudo.write({"last_error": (str(error) or type(error).__name__)[:300]})
 
-    def _kh_fetch_folder(self, reader):
+    def _kh_folder_name(self, kind):
+        return (self.folder or "INBOX") if kind == "inbox" else self.sent_folder
+
+    def _kh_fetch_folder(self, reader, kind="inbox"):
         """New messages first, then a batch of older ones (until the whole
-        folder is in), then the flags of the newest ones."""
+        folder is in), then the flags of the newest ones. kind: "inbox" or
+        "sent" (the box's folder or its sent folder)."""
         self.ensure_one()
+        names = FOLDER_FIELDS[kind]
         Message = self.env["kh.mail.message"].with_context(active_test=False)
-        validity, exists = reader.examine(self.folder or "INBOX")
+        validity, exists = reader.examine(self._kh_folder_name(kind))
         validity = str(validity)
-        if self.uidvalidity and self.uidvalidity != validity:
+        if self[names["validity"]] and self[names["validity"]] != validity:
             # The server renumbered the folder: read it again from the start.
-            Message.search([("box_id", "=", self.id), ("uidvalidity", "=", self.uidvalidity)]).active = False
-            self.write({"max_uid": 0, "min_uid": 0, "history_done": False})
-        max_uid, min_uid, history_done = self.max_uid, self.min_uid, self.history_done
+            Message.search([
+                ("box_id", "=", self.id), ("folder", "=", kind), ("uidvalidity", "=", self[names["validity"]]),
+            ]).active = False
+            self.write({names["max"]: 0, names["min"]: 0, names["done"]: False})
+        max_uid, min_uid, history_done = self[names["max"]], self[names["min"]], self[names["done"]]
         if max_uid:
             new = [uid for uid in reader.search(f"UID {max_uid + 1}:*") if uid > max_uid][:NEW_BATCH]
         else:
             new = reader.search("ALL")[-NEW_BATCH:]
         if new:
-            self._kh_import(reader, new, validity)
+            self._kh_import(reader, new, validity, kind)
             max_uid = max(max_uid, new[-1])
             min_uid = min(min_uid, new[0]) if min_uid else new[0]
         if not history_done:
@@ -150,33 +169,45 @@ class KhMailBox(models.Model):
                 older = [uid for uid in reader.search(criteria) if uid < min_uid]
             batch = older[-HISTORY_BATCH:]
             if batch:
-                self._kh_import(reader, batch, validity)
+                self._kh_import(reader, batch, validity, kind)
                 min_uid = batch[0]
             history_done = len(older) <= HISTORY_BATCH
         self.write({
-            "uidvalidity": validity, "server_count": exists,
-            "max_uid": max_uid, "min_uid": min_uid, "history_done": history_done,
+            names["validity"]: validity, names["count"]: exists,
+            names["max"]: max_uid, names["min"]: min_uid, names["done"]: history_done,
         })
-        self._kh_refresh_flags(reader, validity)
+        self._kh_refresh_flags(reader, validity, kind)
 
-    def _kh_import(self, reader, uids, validity):
+    def _kh_import(self, reader, uids, validity, kind="inbox"):
         Message = self.env["kh.mail.message"].with_context(active_test=False)
         known = set(Message.search([
-            ("box_id", "=", self.id), ("uidvalidity", "=", validity), ("uid", "in", list(uids)),
+            ("box_id", "=", self.id), ("folder", "=", kind), ("uidvalidity", "=", validity), ("uid", "in", list(uids)),
         ]).mapped("uid"))
         todo = [uid for uid in uids if uid not in known]
         if not todo:
             return Message
-        vals_list = [self._kh_message_vals(values, validity) for values in reader.messages(todo)]
+        vals_list = [self._kh_message_vals(values, validity, kind) for values in reader.messages(todo)]
         messages = Message.create([vals for vals in vals_list if vals["uid"]])
+        if kind == "sent":
+            self._kh_add_replies(reader.reply_refs(todo))
         self._kh_mark_replied()
         return messages
 
-    def _kh_message_vals(self, values, validity):
+    def _kh_add_replies(self, refs):
+        """Remembers the Message-IDs that sent messages answer."""
+        refs = {ref[:250] for ref in refs if ref}
+        if not refs:
+            return
+        Reply = self.env["kh.mail.reply"]
+        known = set(Reply.search([("box_id", "=", self.id), ("message_id", "in", list(refs))]).mapped("message_id"))
+        Reply.create([{"box_id": self.id, "message_id": ref} for ref in refs - known])
+
+    def _kh_message_vals(self, values, validity, kind="inbox"):
         body = mask_text(values["body"] or "")
         truncated = values["truncated"] or len(body) > BODY_LIMIT
         return {
             "box_id": self.id,
+            "folder": kind,
             "uid": values["uid"],
             "uidvalidity": validity,
             "message_id": values["message_id"][:250] or False,
@@ -199,12 +230,12 @@ class KhMailBox(models.Model):
             "bulk": values["bulk"],
         }
 
-    def _kh_refresh_flags(self, reader, validity):
+    def _kh_refresh_flags(self, reader, validity, kind="inbox"):
         """Read/answered flags of the newest messages follow the mailbox; one
         gone from the folder (deleted, or moved to another folder) is archived."""
         Message = self.env["kh.mail.message"]
         recent = Message.search_fetch(
-            [("box_id", "=", self.id), ("uidvalidity", "=", validity)],
+            [("box_id", "=", self.id), ("folder", "=", kind), ("uidvalidity", "=", validity)],
             ["uid", "seen", "answered", "flagged"], order="uid desc", limit=FLAGS_WINDOW,
         )
         if not recent:
@@ -222,25 +253,16 @@ class KhMailBox(models.Model):
             messages.write({"seen": seen, "answered": answered, "flagged": flagged})
 
     def _kh_fetch_sent(self, reader):
-        """Which messages were answered: the Message-IDs the sent ones refer to."""
+        """The sent folder, read like the inbox: shown under «المرسل», and the
+        Message-IDs its messages answer tell which received ones were answered."""
         if not self.sent_folder:
             return
         try:
-            validity, _exists = reader.examine(self.sent_folder)
+            reader.examine(self.sent_folder)
         except Exception as error:  # noqa: BLE001 - no such folder: the flags alone tell
             _logger.info("kh_mail_inbox: no sent folder %r for %s: %s", self.sent_folder, self.email, error)
             return
-        validity = str(validity)
-        last = self.sent_max_uid if self.sent_uidvalidity == validity else 0
-        uids = [uid for uid in reader.search(f"UID {last + 1}:*" if last else "ALL") if uid > last][:SENT_BATCH]
-        if uids:
-            refs = {ref[:250] for ref in reader.reply_refs(uids)}
-            Reply = self.env["kh.mail.reply"]
-            known = set(Reply.search([("box_id", "=", self.id), ("message_id", "in", list(refs))]).mapped("message_id"))
-            Reply.create([{"box_id": self.id, "message_id": ref} for ref in refs - known])
-            last = uids[-1]
-        self.write({"sent_uidvalidity": validity, "sent_max_uid": last})
-        self._kh_mark_replied()
+        self._kh_fetch_folder(reader, "sent")
 
     def _kh_mark_replied(self):
         self.env.flush_all()
@@ -248,7 +270,7 @@ class KhMailBox(models.Model):
             UPDATE kh_mail_message m SET replied = TRUE
               FROM kh_mail_reply r
              WHERE m.box_id = %s AND r.box_id = m.box_id AND r.message_id = m.message_id
-               AND m.replied IS NOT TRUE
+               AND m.folder = 'inbox' AND m.replied IS NOT TRUE
         """, [self.id])
         if self.env.cr.rowcount:
             self.env["kh.mail.message"].invalidate_model(["replied"])

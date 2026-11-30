@@ -4,7 +4,7 @@ import { registry } from "@web/core/registry";
 import { Component, useExternalListener, useState } from "@odoo/owl";
 import { DASHBOARD_SECTIONS } from "@kh_wa_inbox/dashboard/followup_dashboard";
 import { formatDateTime, formatMoment } from "@kh_wa_inbox/dashboard/dates";
-import { FILTERS, MailStore } from "./mail_store";
+import { FILTERS, FOLDERS, MailStore } from "./mail_store";
 
 /** The mail part's entries in the dashboard's sidebar: all boxes, then each one. */
 export class MailSidebar extends Component {
@@ -33,6 +33,7 @@ export class MailMain extends Component {
     setup() {
         this.store = useState(this.props.store);
         this.filters = FILTERS;
+        this.folders = FOLDERS;
         useExternalListener(window, "keydown", (ev) => this.onKeydown(ev));
         useExternalListener(window, "click", (ev) => {
             if (this.store.panel && !ev.target.closest(".o_kh_wa_actionbar")) {
@@ -66,7 +67,11 @@ export class MailMain extends Component {
         }
     }
 
+    /** The sender of a received message; for a sent one, who it went to. */
     sender(message) {
+        if (message.folder === "sent") {
+            return message.to_short ? `إلى ${message.to_short}` : "—";
+        }
         return message.from_name || message.from_email || "—";
     }
 

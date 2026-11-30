@@ -89,6 +89,8 @@
                         <group string="Reading">
                             <field name="server_count"/>
                             <field name="history_done"/>
+                            <field name="sent_server_count" invisible="not sent_folder"/>
+                            <field name="sent_history_done" invisible="not sent_folder"/>
                             <field name="last_fetch_at"/>
                             <field name="last_try_at"/>
                             <field name="last_error" invisible="not last_error" class="text-danger"/>

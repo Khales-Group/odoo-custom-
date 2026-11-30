@@ -1,13 +1,14 @@
 {
     "name": "Khales Follow-up Dashboard: Mailboxes",
-    "version": "19.0.1.0.1",
+    "version": "19.0.1.1.0",
     "summary": "لوحة المتابعة: the company mailboxes (info@, hr@, ceo@ ...) on the follow-up dashboard",
     "description": """
 Khales Follow-up Dashboard: Mailboxes
 =====================================
 
 Adds a "الإيميلات" part to the follow-up dashboard (kh_wa_inbox): the
-inbox of each company mailbox, newest first, with its whole history.
+inbox of each company mailbox, newest first, with its whole history, and
+its sent folder («المرسل», read the same way).
 
 - Each mailbox (Follow-up Dashboard > Configuration > Mailboxes, for
   administrators: they alone see the login and password) is read over

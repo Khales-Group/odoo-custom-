@@ -15,7 +15,7 @@ MAX_PAGE = 500
 NEEDS_REPLY_DAYS = 30
 TASK_ATTACHMENTS_MAX = 25 * 1024 * 1024  # bytes copied into a task, in all
 LIST_FIELDS = [
-    "box_id", "subject", "from_name", "from_email", "date", "snippet", "seen", "answered",
+    "box_id", "folder", "to_text", "subject", "from_name", "from_email", "date", "snippet", "seen", "answered",
     "replied", "followed", "bulk", "attachment_count",
 ]
 
@@ -31,6 +31,10 @@ class KhMailMessage(models.Model):
     _rec_name = "subject"
 
     box_id = fields.Many2one("kh.mail.box", required=True, ondelete="cascade", index=True)
+    folder = fields.Selection(
+        [("inbox", "Inbox"), ("sent", "Sent")], required=True, default="inbox", index=True,
+        help="The box's folder (its inbox) or its sent folder.",
+    )
     uid = fields.Integer(required=True)
     uidvalidity = fields.Char(required=True)
     message_id = fields.Char(index="btree_not_null")
@@ -56,7 +60,7 @@ class KhMailMessage(models.Model):
     active = fields.Boolean(default=True, help="Archived when it leaves the mailbox folder.")
     task_ids = fields.One2many("project.task", "kh_mail_message_id", string="Tasks")
 
-    _box_uid_unique = models.Constraint("UNIQUE(box_id, uidvalidity, uid)", "This message is already read.")
+    _box_uid_unique = models.Constraint("UNIQUE(box_id, folder, uidvalidity, uid)", "This message is already read.")
 
     @api.depends("subject", "from_email")
     def _compute_display_name(self):
@@ -84,14 +88,19 @@ class KhMailMessage(models.Model):
         return []
 
     @api.model
-    def get_mail_dashboard(self, box_id=False, filter="all", search="", limit=PAGE):
+    def get_mail_dashboard(self, box_id=False, filter="all", search="", limit=PAGE, folder="inbox"):
         """The mail part of the dashboard: the boxes with their counts and one
         page of messages (newest first) for the picked box (or all of them),
-        filter ("all", "unread", "needs_reply") and search."""
+        folder ("inbox" or "sent"), filter ("all", "unread", "needs_reply",
+        for the inbox) and search."""
         self._kh_check_manager()
         boxes = self.env["kh.mail.box"].search([])
         box_id = int(box_id) if box_id and int(box_id) in boxes.ids else False
+        folder = "sent" if folder == "sent" else "inbox"
+        if folder == "sent":
+            filter = "all"
         scope = [("box_id", "=", box_id)] if box_id else [("box_id", "in", boxes.ids)]
+        scope.append(("folder", "=", folder))
         search = (search or "").strip()
         found = []
         if len(search) >= 2:
@@ -102,24 +111,29 @@ class KhMailMessage(models.Model):
         limit = max(1, min(int(limit or PAGE), MAX_PAGE))
         rows = self.search_fetch(domain, LIST_FIELDS, limit=limit + 1)
 
-        counts = {box.id: {"total": 0, "unread": 0, "needs_reply": 0} for box in boxes}
+        counts = {box.id: {"total": 0, "unread": 0, "needs_reply": 0, "sent": 0} for box in boxes}
         everywhere = [("box_id", "in", boxes.ids)]
         for key in ("total", "unread", "needs_reply"):
-            extra = self._kh_filter_domain("all" if key == "total" else key)
+            extra = [("folder", "=", "inbox")] + self._kh_filter_domain("all" if key == "total" else key)
             for box, count in self._read_group(everywhere + extra, ["box_id"], ["__count"]):
                 counts[box.id][key] = count
+        for box, count in self._read_group(everywhere + [("folder", "=", "sent")], ["box_id"], ["__count"]):
+            counts[box.id]["sent"] = count
         now = utc_now()
         return {
             "boxes": [
                 {
                     "id": box.id, "name": box.name, "email": box.email, "color": box.color,
                     "counts": counts[box.id], "server_count": box.server_count, "history_done": box.history_done,
+                    "sent_server_count": box.sent_server_count if box.sent_folder else 0,
+                    "sent_history_done": box.sent_history_done or not box.sent_folder,
                     "last_fetch_at": fields.Datetime.to_string(box.last_fetch_at) or False,
                     "error": box.last_error or False,
                 }
                 for box in boxes
             ],
             "box_id": box_id,
+            "folder": folder,
             "filter": filter,
             "filter_counts": {
                 key: self.search_count(scope + self._kh_filter_domain(key) + found)
@@ -132,6 +146,8 @@ class KhMailMessage(models.Model):
         }
 
     def _kh_needs_reply(self):
+        if self.folder == "sent":
+            return False
         since = fields.Datetime.now() - timedelta(days=NEEDS_REPLY_DAYS)
         return not (self.answered or self.replied or self.bulk or self.followed) and self.date >= since
 
@@ -141,6 +157,8 @@ class KhMailMessage(models.Model):
             "box_id": self.box_id.id,
             "box_name": self.box_id.name,
             "box_color": self.box_id.color,
+            "folder": self.folder,
+            "to_short": (self.to_text or "").split(",")[0].strip(),
             "subject": self.subject or "",
             "from_name": self.from_name or "",
             "from_email": self.from_email or "",
@@ -201,7 +219,7 @@ class KhMailMessage(models.Model):
         if reader is None:
             with self.box_id._kh_reader() as session:
                 return self._kh_attachment(index, session)
-        validity, _exists = reader.examine(self.box_id.sudo().folder or "INBOX")
+        validity, _exists = reader.examine(self.box_id.sudo()._kh_folder_name(self.folder))
         content = reader.part(self.uid, meta["path"], meta.get("encoding")) if str(validity) == self.uidvalidity else None
         if content is None:
             raise UserError(self.env._("This message is no longer in the mailbox."))
