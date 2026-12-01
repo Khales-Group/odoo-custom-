@@ -231,6 +231,18 @@ class TestKhMailInbox(TransactionCase):
         with self.assertRaises(AccessError):
             self.box.with_user(self.manager).read(["password"])
 
+    def test_nul_characters_do_not_stop_the_box(self):
+        self.mailbox.add(1, subject="Invoice\x00 01", body="Total\x00 due", from_name="Acme\x00",
+                         attachments=[{"name": "a\x00.pdf", "path": "2", "size": 10, "encoding": "base64"}])
+        self.mailbox.add(2, folder="INBOX.Sent", refs=["m1@example.com\x00"])
+        self.box.sent_folder = "INBOX.Sent"
+        self.box._kh_fetch()
+        self.assertFalse(self.box.last_error)
+        message = self.by_uid(1)
+        self.assertEqual((message.subject, message.body_text, message.from_name), ("Invoice 01", "Total due", "Acme"))
+        self.assertEqual(message.attachment_meta[0]["name"], "a.pdf")
+        self.assertEqual(len(self.messages("sent")), 1)
+
     def test_dashboard(self):
         self.mailbox.add(1, bulk=True)
         self.mailbox.add(2, seen=True)

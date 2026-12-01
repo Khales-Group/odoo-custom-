@@ -26,6 +26,18 @@ FOLDER_FIELDS = {
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
+def _strip_nul(value):
+    """The text of a message without NUL characters, which PostgreSQL
+    refuses in text and JSON (one such mail stopped a whole mailbox)."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {key: _strip_nul(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_strip_nul(item) for item in value)
+    return value
+
+
 class KhMailBox(models.Model):
     """A company mailbox the dashboard shows. It is read over IMAP, read-only:
     nothing is marked as read, moved, deleted or sent."""
@@ -186,7 +198,9 @@ class KhMailBox(models.Model):
         todo = [uid for uid in uids if uid not in known]
         if not todo:
             return Message
-        vals_list = [self._kh_message_vals(values, validity, kind) for values in reader.messages(todo)]
+        vals_list = [
+            self._kh_message_vals(_strip_nul(values), validity, kind) for values in reader.messages(todo)
+        ]
         messages = Message.create([vals for vals in vals_list if vals["uid"]])
         if kind == "sent":
             self._kh_add_replies(reader.reply_refs(todo))
@@ -195,7 +209,7 @@ class KhMailBox(models.Model):
 
     def _kh_add_replies(self, refs):
         """Remembers the Message-IDs that sent messages answer."""
-        refs = {ref[:250] for ref in refs if ref}
+        refs = {_strip_nul(ref)[:250] for ref in refs if ref}
         if not refs:
             return
         Reply = self.env["kh.mail.reply"]
