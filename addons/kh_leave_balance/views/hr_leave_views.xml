@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="hr_leave_view_form_kh_balance" model="ir.ui.view">
+        <field name="name">hr.leave.view.form.kh.balance</field>
+        <field name="model">hr.leave</field>
+        <field name="inherit_id" ref="hr_holidays.hr_leave_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@name='col_left']/field[@name='holiday_status_id']" position="after">
+                <field name="kh_balance_show" invisible="1"/>
+                <label for="kh_balance_before" string="Balance" invisible="not kh_balance_show"/>
+                <div class="o_row" invisible="not kh_balance_show">
+                    <span>
+                        <field name="kh_balance_before" class="fw-bold oe_inline" digits="[16, 1]"/>
+                        <field name="kh_balance_unit" class="oe_inline" readonly="1"/>
+                        available
+                    </span>
+                    <span class="text-muted mx-2">→</span>
+                    <span invisible="kh_balance_after &lt; 0">
+                        <field name="kh_balance_after" class="fw-bold oe_inline" digits="[16, 1]"/> left after this request
+                    </span>
+                    <span class="text-danger" invisible="kh_balance_after &gt;= 0">
+                        <field name="kh_balance_after" class="fw-bold oe_inline" digits="[16, 1]"/> after this request (over the balance)
+                    </span>
+                </div>
+            </xpath>
+        </field>
+    </record>
+</odoo>
