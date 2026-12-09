@@ -135,6 +135,7 @@
                 <field name="kh_expiry_date"/>
                 <field name="kh_is_stale"/>
                 <field name="kh_days_inactive"/>
+                <field name="kh_last_update"/>
                 <field name="kh_expiry_state"/>
                 <field name="kh_missing_doc_count"/>
                 <progressbar field="activity_state"
@@ -174,6 +175,10 @@
                                   title="مستندات ناقصة">
                                 <i class="fa fa-file-o me-1"/><t t-esc="record.kh_missing_doc_count.value"/>
                             </span>
+                        </div>
+
+                        <div t-if="record.kh_last_update.raw_value" class="small text-muted mt-1" title="آخر تحديث">
+                            <i class="fa fa-refresh me-1"/>آخر تحديث: <field name="kh_last_update" widget="date"/>
                         </div>
 
                         <footer class="pt-1">
